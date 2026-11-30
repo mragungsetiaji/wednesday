@@ -98,8 +98,9 @@ the scan, so a slow scan doesn't freeze the price.
 
 The dashboard gets the price pushed over `/api/stream` (server-sent events) the
 moment it changes, at most once per screen frame, instead of asking for it. While
-the stream reconnects it falls back to polling `/api/tick`, and a hidden tab stops
-both until it's shown again.
+the stream reconnects it falls back to polling `/api/tick`. A hidden tab (another
+tab in front, the window covered) keeps the stream and takes the price a few times
+a second, so its title keeps the live price.
 
 Set the interval in **Settings > Data source > Live price every**, `XAU_TICK` in
 `.env`, or leave it empty for the source's default:
