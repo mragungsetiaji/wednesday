@@ -54,18 +54,25 @@ export function useLiveFeed(seconds: number, version: number, onScan: () => void
       if (!prev || prev.tick !== t.tick || prev.version !== t.version) feed.set(t);
       if (t.version > versionRef.current) onScanRef.current();
     };
-    // One update per frame, however many ticks came in it.
+    // One update per frame, however many ticks came in it. A hidden tab (another tab in front, the
+    // window covered) gets no frames, so there a timer does it: the tab title keeps the live price.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      frame = 0;
+      timer = undefined;
+      if (alive && pending) apply(pending);
+      pending = null;
+    };
     const push = (t: TickResponse) => {
       pending = t;
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        if (alive && pending) apply(pending);
-        pending = null;
-      });
+      if (frame || timer !== undefined) return;
+      if (document.hidden) timer = setTimeout(flush, 250);
+      else frame = requestAnimationFrame(flush);
     };
+    // The stream stays open while the tab is hidden: the price in the tab title, and a chart on
+    // another screen, keep moving.
     const open = () => {
-      if (stream || typeof EventSource === "undefined" || document.hidden) return;
+      if (stream || typeof EventSource === "undefined") return;
       stream = new EventSource("/api/stream");
       stream.addEventListener("tick", (e) => {
         try {
@@ -80,7 +87,7 @@ export function useLiveFeed(seconds: number, version: number, onScan: () => void
       stream = null;
     };
     const poll = async () => {
-      if (document.hidden || stream?.readyState === EventSource.OPEN) return;
+      if (stream?.readyState === EventSource.OPEN) return;
       try {
         const t = await fetchTick();
         if (alive) push(t);
@@ -88,12 +95,15 @@ export function useLiveFeed(seconds: number, version: number, onScan: () => void
         /* the scan poll reports connection errors */
       }
     };
+    // Shown again: catch up at once (a frame that was waiting may never come, the stream may have dropped).
     const onVisibility = () => {
-      if (document.hidden) close();
-      else {
-        open();
-        poll();
+      if (document.hidden) return;
+      if (frame) {
+        cancelAnimationFrame(frame);
+        flush();
       }
+      open();
+      poll();
     };
 
     open();
@@ -105,6 +115,7 @@ export function useLiveFeed(seconds: number, version: number, onScan: () => void
       close();
       clearInterval(id);
       cancelAnimationFrame(frame);
+      clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [seconds, feed]);
