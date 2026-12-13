@@ -14,7 +14,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { createContext, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type Ref } from "react";
+import { createContext, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type Ref, type RefObject } from "react";
 
 import type { Candle, QuarterBlock, QuarterRow, QuartersResponse, SwingPoint } from "../api";
 import { countdown, measure, PRESETS, presetStart, type Preset } from "../chartNav";
@@ -104,6 +104,14 @@ interface Props {
   viewKey?: string; // keep the zoom and scroll under this name: a refresh, or leaving the page and coming back, keeps them
   rangeLink?: { group: LinkGroup; id: string } | null; // scroll and zoom shared with a link group (windowLink.ts)
   precision?: number; // price decimals: 2 for gold, more for a pane's own symbol (e.g. 3 for silver)
+  replayPick?: ReplayPick | null; // bar replay's start line, while the trader places it
+}
+
+/** Bar replay's start line: where it stands (null: not placed yet), and what dragging and starting do. */
+export interface ReplayPick {
+  at: number | null;
+  onMove: (t: number) => void;
+  onStart: (t: number) => void;
 }
 
 const ROW_PX = 22;
@@ -297,7 +305,8 @@ function candleAt(times: number[], t: number): number {
 const FONT = getComputedStyle(document.documentElement).getPropertyValue("--font-ui").trim() || "system-ui, sans-serif";
 
 export function PriceChart({ candles, zones, events, highlight, palette, resetKey, loading, quarters, quarterRows, sync, swings = NO_SWINGS, news = NO_NEWS,
-  onNeedOlder, live = null, drawings = null, nav, levels = NO_LEVELS, timeframe, rangeLink = null, precision = 2, snapshotButton = true, viewKey }: Props) {
+  onNeedOlder, live = null, drawings = null, nav, levels = NO_LEVELS, timeframe, rangeLink = null, precision = 2, snapshotButton = true, viewKey,
+  replayPick = null }: Props) {
   counters.renders++; // the perf overlay's renders/s: panning and dragging a drawing should add none
   const liveBar = useLiveTick(live)?.bar ?? null; // only the chart re-renders on a tick, not its parent
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1000,6 +1009,7 @@ export function PriceChart({ candles, zones, events, highlight, palette, resetKe
       {loading && <div className="chart-skeleton" aria-hidden="true" />}
       <div ref={containerRef} className="chart" role="img" aria-label="Price chart with order blocks, liquidity and inducement levels" />
       {rulerView}
+      {replayPick && <ReplayPicker pick={replayPick} chartRef={chartRef} containerRef={containerRef} times={timesOf(candles, liveCandle)} />}
       {newsTip && containerRef.current && (
         <div className="news-tip" role="tooltip" style={{
           left: containerRef.current.offsetLeft + Math.min(Math.max(newsTip.x, 140), containerRef.current.clientWidth - 140),
@@ -1031,4 +1041,132 @@ export function PriceChart({ candles, zones, events, highlight, palette, resetKe
       </div>
     </div>
   );
+}
+
+/**
+ * Bar replay's start line: a vertical line on the candle boundary where the replay clock starts,
+ * dragged left or right (or moved by a click on a candle, or the arrow keys), with everything right
+ * of it shaded as what the replay hides, and a Start here button on it.
+ */
+function ReplayPicker({ pick, chartRef, containerRef, times }: {
+  pick: ReplayPick; chartRef: RefObject<IChartApi | null>; containerRef: RefObject<HTMLDivElement | null>; times: number[];
+}) {
+  const [, redraw] = useState(0);
+  const timesRef = useRef(times);
+  timesRef.current = times;
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  const dragging = useRef(false);
+
+  // The clock at a chart x: the candle boundary nearest it, as the open of the candle right of it
+  // (one candle past the last when it is right of them all).
+  const timeAtX = (x: number): number | null => {
+    const ts = chartRef.current?.timeScale();
+    const t = timesRef.current;
+    if (!ts || !t.length) return null;
+    const hit = ts.coordinateToTime(x) as number | null;
+    if (hit === null) return null;
+    const i = candleIndexOf(t, hit);
+    const cx = ts.timeToCoordinate(t[i] as UTCTimestamp);
+    const k = cx !== null && x > cx ? i + 1 : i;
+    return k >= t.length ? t[t.length - 1] + stepOf(t) : t[Math.max(1, k)];
+  };
+
+  // Follow the chart's scroll and zoom; place the line mid-view when it has no place yet.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const onRange = () => redraw((n) => n + 1);
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+    const onClick = (param: { point?: { x: number } }) => {
+      if (!param.point) return;
+      const t = timeAtX(param.point.x);
+      if (t !== null) pickRef.current.onMove(t);
+    };
+    chart.subscribeClick(onClick);
+    return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      chart.unsubscribeClick(onClick);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chartRef.current]);
+
+  useEffect(() => {
+    if (pick.at !== null || !times.length) return;
+    const range = chartRef.current?.timeScale().getVisibleRange();
+    const to = range ? Math.min(range.to as number, times[times.length - 1]) : times[times.length - 1];
+    const from = range ? (range.from as number) : times[Math.max(0, times.length - 100)];
+    pick.onMove(times[Math.max(1, candleIndexOf(times, (from + to) / 2))]);
+  }, [pick, times, chartRef]);
+
+  const chart = chartRef.current;
+  const box = containerRef.current;
+  if (!chart || !box || pick.at === null || !times.length) return null;
+  const ts = chart.timeScale();
+  const at = pick.at;
+  const k = candleIndexOf(times, at);
+  const half = ts.options().barSpacing / 2;
+  // The boundary left of the candle opening at `at`, or right of the last one when `at` is past them all.
+  const cx = at > times[times.length - 1] ? ts.timeToCoordinate(times[times.length - 1] as UTCTimestamp)
+    : ts.timeToCoordinate(times[k] as UTCTimestamp);
+  if (cx === null) return null;
+  const x = at > times[times.length - 1] ? cx + half : cx - half;
+  const width = ts.width();
+  const left = Math.min(Math.max(x, 0), width);
+  const moveBy = (candles: number) => {
+    const t = timesRef.current;
+    const j = Math.min(Math.max(1, candleIndexOf(t, at) + candles), t.length);
+    pick.onMove(j >= t.length ? t[t.length - 1] + stepOf(t) : t[j]);
+  };
+
+  return (
+    <div className="replay-pick" style={{ left: box.offsetLeft, top: box.offsetTop, width, height: box.clientHeight }}>
+      <div className="replay-pick-hidden" style={{ left }} aria-hidden="true" />
+      <div className="replay-pick-line" style={{ left }} role="slider" tabIndex={0}
+        aria-label="Replay start: drag left or right" aria-valuetext={new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ")}
+        aria-valuemin={times[0]} aria-valuemax={times[times.length - 1]} aria-valuenow={at}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dragging.current = true;
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (!dragging.current) return;
+          const t = timeAtX(e.clientX - box.getBoundingClientRect().left);
+          if (t !== null && t !== pickRef.current.at) pick.onMove(t);
+        }}
+        onPointerUp={() => {
+          dragging.current = false;
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            e.stopPropagation();
+            moveBy((e.key === "ArrowRight" ? 1 : -1) * (e.shiftKey ? 10 : 1));
+          } else if (e.key === "Enter") {
+            e.preventDefault();
+            pick.onStart(at);
+          }
+        }}>
+        <span className="replay-pick-grip" aria-hidden="true" />
+      </div>
+      <div className="replay-pick-tag" style={{ left }}>
+        <span className="num">{new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ")}</span>
+        <button type="button" className="button primary" onClick={() => pick.onStart(at)}>Start here</button>
+      </div>
+    </div>
+  );
+}
+
+/** Index of the candle holding t: the last one opening at or before it (0 before them all). */
+function candleIndexOf(times: number[], t: number): number {
+  let lo = 0;
+  let hi = times.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (times[mid] <= t) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
 }

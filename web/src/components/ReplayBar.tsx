@@ -1,31 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
 import { SPEEDS, type Replay } from "../replayData";
 
 /** Minutes in a timeframe name: "5M" → 5, "4H" → 240. */
 export const tfMinutes = (tf: string) => {
   const n = parseInt(tf, 10) || 1;
-  return tf.toUpperCase().endsWith("H") ? n * 60 : n;
+  const u = tf.toUpperCase();
+  return u.endsWith("D") ? n * 1440 : u.endsWith("H") ? n * 60 : n;
 };
 
-/** Unix seconds on the feed clock ↔ the value of a datetime-local input showing that clock. */
-const toInput = (t: number) => new Date(t * 1000).toISOString().slice(0, 16);
-const fromInput = (v: string) => Math.floor(Date.parse(`${v}:00Z`) / 1000);
+/** Unix seconds on the feed clock, shown as that clock's date and time. */
+export const fmtClock = (t: number) => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
+
+const speedLabel = (s: number) => (s >= 60 ? `${s / 60} h/s` : `${s} min/s`);
 
 /**
- * The replay controls over the chart: the clock, a time to jump to, step back or forward a candle (or a
- * minute), play at 1, 10 or 60 minutes a second, and exit. Keys: Space plays or pauses, the arrows step
- * a candle, Shift+arrow a minute.
+ * The replay controls over the chart. While picking: drag the line on the chart to where the replay
+ * starts, then Start here. While replaying: the clock, step back or forward a candle (or a minute),
+ * play at 1 minute to 4 hours a second, move the start line, and exit. Keys: Space plays or pauses,
+ * the arrows step a candle, Shift+arrow a minute.
  */
 export function ReplayBar({ replay, tf, clockName }: { replay: Replay; tf: string; clockName: string }) {
-  const { at, range, playing, speed, error, data } = replay;
-  const [draft, setDraft] = useState("");
-  useEffect(() => {
-    if (at !== null && !playing) setDraft(toInput(at));
-  }, [at, playing]);
+  const { mode, at, pickAt, playing, speed, error } = replay;
   const candle = tfMinutes(tf);
 
   useEffect(() => {
+    if (mode !== "on") return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
@@ -40,24 +40,33 @@ export function ReplayBar({ replay, tf, clockName }: { replay: Replay; tf: strin
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [replay, playing, candle]);
+  }, [replay, mode, playing, candle]);
+
+  if (mode === "pick") {
+    return (
+      <div className="replay-bar" role="group" aria-label="Bar replay: pick the start">
+        <span className="badge accent">Replay</span>
+        <span className="muted replay-note">
+          Drag the line on the chart (or click a candle) to where the replay starts. Everything right of it is hidden.
+        </span>
+        <span className="replay-clock num" title={`On the ${clockName} clock`}>{pickAt === null ? "—" : fmtClock(pickAt)}</span>
+        <button type="button" className="button primary" disabled={pickAt === null} onClick={() => pickAt !== null && replay.start(pickAt)}>
+          Start here
+        </button>
+        {error && <span className="text-error replay-note">{error}</span>}
+        <button type="button" className="button quiet replay-exit" onClick={at === null ? replay.stop : () => replay.start(at)}>
+          {at === null ? "Cancel" : "Back to the replay"}
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="replay-bar" role="group" aria-label="Bar replay">
       <span className="badge accent">Replay</span>
       <span className="replay-clock num" aria-live="off" title={`The replay clock, on the ${clockName} clock. Nothing after it is shown.`}>
-        {at === null ? "Loading…" : toInput(at).replace("T", " ")}
+        {at === null ? "Loading…" : fmtClock(at)}
       </span>
-      <form className="replay-jump" onSubmit={(e) => {
-        e.preventDefault();
-        if (draft) replay.seek(fromInput(draft));
-      }}>
-        <label className="sr-only" htmlFor="replay-at">Jump to</label>
-        <input id="replay-at" type="datetime-local" value={draft} disabled={playing}
-          min={range ? toInput(range.first) : undefined} max={range ? toInput(range.last) : undefined}
-          onChange={(e) => setDraft(e.target.value)} />
-        <button type="submit" className="button quiet" disabled={playing || !draft}>Go</button>
-      </form>
       <div className="replay-controls">
         <button type="button" className="icon-button" onClick={() => replay.step(-candle)} disabled={playing}
           title={`Back one ${tf} candle (←)`} aria-label={`Back one ${tf} candle`}>‹</button>
@@ -72,12 +81,14 @@ export function ReplayBar({ replay, tf, clockName }: { replay: Replay; tf: strin
         <label className="replay-speed">
           <span className="sr-only">Speed</span>
           <select value={speed} onChange={(e) => replay.setSpeed(Number(e.target.value))}>
-            {SPEEDS.map((s) => <option key={s} value={s}>{s} min/s</option>)}
+            {SPEEDS.map((s) => <option key={s} value={s}>{speedLabel(s)}</option>)}
           </select>
         </label>
+        <button type="button" className="button quiet" onClick={() => replay.pick(at)}
+          title="Show the start line again, to start the replay somewhere else">Move start</button>
       </div>
       {error ? <span className="text-error replay-note">{error}</span>
-        : data && <span className="muted replay-note">Quarters, sessions and news lines are off in replay.</span>}
+        : <span className="muted replay-note">Quarters, sessions and news lines are off in replay.</span>}
       <button type="button" className="button quiet replay-exit" onClick={replay.stop}>Exit replay</button>
     </div>
   );

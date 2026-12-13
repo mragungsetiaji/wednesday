@@ -55,3 +55,31 @@ def test_replay_endpoint(tmp_path):
     assert body["scan"]["timeframes"] and body["bar_time"] < body["at"]
     assert client.get(f"/api/replay?at={rng['first'] - 10 * 86400}&tf=1H").status_code == 422
     assert client.get(f"/api/replay?at={at}&tf=2H").status_code == 404
+
+
+def native_of(m1: pd.DataFrame, minutes: int, offset: str) -> pd.DataFrame:
+    """Closed candles of ``minutes`` on a grid shifted by ``offset`` (TradingView's 4H open at
+    sessions, not midnight)."""
+    out = m1.resample(f"{minutes}min", offset=offset, label="left", closed="left").agg(
+        {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+    return out.iloc[:-1]
+
+
+def test_native_replay_follows_the_sources_own_candles():
+    from wednesday.replay import native_view
+
+    m1 = history()
+    native = {"4H": native_of(m1, 240, "1h"), "1H": native_of(m1, 60, "0min"), "5M": native_of(m1, 5, "0min")}
+    at = int((m1.index[-1] - pd.Timedelta(hours=30, minutes=17)).timestamp())
+    clock = pd.Timestamp(at, unit="s")
+    closed = native["4H"][native["4H"].index + pd.Timedelta(hours=4) <= clock]
+    opens = closed.index[-1] + pd.Timedelta(hours=4)
+    short = m1[m1.index >= opens + pd.Timedelta(minutes=20)]  # M1 doesn't reach the forming candle's open: 5M fills in
+    v = native_view(short, native, None, None, CFG, at, H4, 50)
+    c = v["candles"]
+    assert (c.index <= clock).all() and len(c) == 50
+    assert all(t.hour % 4 == 1 for t in c.index)  # the source's grid, the forming candle included
+    assert c.index[-2] == closed.index[-1] and c.index[-1] == closed.index[-1] + pd.Timedelta(hours=4)
+    so_far = m1[(m1.index >= c.index[-1]) & (m1.index + pd.Timedelta(minutes=1) <= clock)]
+    assert c.iloc[-1]["high"] == so_far["high"].max() and c.iloc[-1]["close"] == so_far["close"].iloc[-1]
+    assert v["scan"]["timeframes"] and all(lv["time"] <= clock.isoformat() for lv in v["levels"])

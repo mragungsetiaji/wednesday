@@ -41,7 +41,7 @@ import { newsMarks } from "./newsPrimitive";
 import { buildRail } from "./rail";
 import { levelGroups, levelView, DEFAULT_LEVELS, NO_LEVELS, type LevelGroup } from "./refLevels";
 import { useDrawings } from "./drawingsData";
-import { useReplay } from "./replayData";
+import { useReplay, useReplayView } from "./replayData";
 import { ReplayBar } from "./components/ReplayBar";
 import { TabTitle } from "./components/TabTitle";
 import { useLiveFeed } from "./liveData";
@@ -157,11 +157,13 @@ export default function App() {
   const timeframes = useMemo(() => config?.timeframes ?? [], [config]);
   const allDetectors = useMemo(() => config?.detectors ?? [], [config]);
   const detectors = useMemo(() => allDetectors.filter((d) => !hidden.includes(d.name)), [allDetectors, hidden]);
-  const replay = useReplay(tf, lookback);
-  const replaying = replay.on && view === "chart";
+  const replay = useReplay();
+  const replaying = replay.mode === "on" && view === "chart";
+  const picking = replay.mode === "pick" && view === "chart";
+  const mainReplay = useReplayView(replaying ? replay.at : null, tf, lookback, replay.setError);
   const liveScan = data?.scan ?? null;
   // In replay everything on the chart page shows the market at the replay clock, never later.
-  const scan = replaying ? replay.data?.scan ?? null : liveScan;
+  const scan = replaying ? mainReplay.data?.scan ?? null : liveScan;
   // The live price stays out of this component's state: a tick re-renders only what shows it.
   const liveFeed = useLiveFeed(data?.tick_seconds ?? 0, data?.version ?? 0, refreshScan);
   const live = replaying ? null : liveFeed;
@@ -176,7 +178,10 @@ export default function App() {
   }, [timeframes, tf, setTf]);
 
   const [liveChart, loadOlder] = useCandles(tf, version, lookback, setFetchError);
-  const chart = replaying ? replay.data : liveChart;
+  const chart = replaying ? mainReplay.chart : liveChart;
+  const replayPick = useMemo(() => (picking
+    ? { at: replay.pickAt, onMove: replay.setPickAt, onStart: replay.start }
+    : null), [picking, replay.pickAt, replay.setPickAt, replay.start]);
 
   useEffect(() => {
     if (!version) {
@@ -420,11 +425,11 @@ export default function App() {
                 <span className="tb-sep" aria-hidden="true" />
                 <WorkspaceMenu />
                 <span className="tb-sep" aria-hidden="true" />
-                <button type="button" className={`tb-btn tb-icon${replaying ? " is-on" : ""}`} disabled={!liveScan}
-                  aria-pressed={replaying} onClick={() => (replaying ? replay.stop() : replay.start())}
-                  title={replaying ? "Stop the replay" : "Bar replay: play the stored history forward candle by candle, without seeing what came next"}
-                  aria-label={replaying ? "Stop the replay" : "Bar replay"}>
-                  <TcIcon name={replaying ? "stop" : "play"} />
+                <button type="button" className={`tb-btn tb-icon${replaying || picking ? " is-on" : ""}`} disabled={!liveScan}
+                  aria-pressed={replaying || picking} onClick={() => (replaying || picking ? replay.stop() : replay.pick())}
+                  title={replaying || picking ? "Stop the replay" : "Bar replay: drag a line to where it starts, then play the history forward candle by candle, without seeing what came next"}
+                  aria-label={replaying || picking ? "Stop the replay" : "Bar replay"}>
+                  <TcIcon name={replaying || picking ? "stop" : "play"} />
                 </button>
                 <LinkMenu value={mainGroup} onChange={setMainGroup} />
                 <span className="tb-spacer" />
@@ -449,7 +454,7 @@ export default function App() {
                 {viewNav(true)}
                 <AccountMenu />
               </div>
-              {replaying && <ReplayBar replay={replay} tf={tf} clockName={CLOCK_NAMES[data?.clock ?? ""] ?? data?.clock ?? "feed"} />}
+              {(replaying || picking) && <ReplayBar replay={replay} tf={tf} clockName={CLOCK_NAMES[data?.clock ?? ""] ?? data?.clock ?? "feed"} />}
               <div className="chart-body">
               <DrawingToolbar ctl={drawings} history={false} />
               <DrawingStyleBar ctl={drawings} />
@@ -461,10 +466,11 @@ export default function App() {
                     events={events}
                     highlight={highlight}
                     palette={palette}
-                    resetKey={`${data?.symbol ?? ""}|${tf}`}
+                    resetKey={`${data?.symbol ?? ""}|${tf}${replaying ? `|replay${replay.started}` : ""}`}
                     timeframe={tf}
                     loading={!chart}
-                    onNeedOlder={replaying ? undefined : loadOlder}
+                    onNeedOlder={replaying ? mainReplay.loadOlder : loadOlder}
+                    replayPick={replayPick}
                     quarters={quarters}
                     quarterRows={quarterRows}
                     swings={showSwings ? chart?.swings : undefined}
@@ -476,15 +482,17 @@ export default function App() {
                     sync={mainLink.sync}
                     rangeLink={mainLink.rangeLink}
                     snapshotButton={false}
-                    viewKey={`main:${data?.symbol ?? ""}`}
+                    viewKey={replaying ? undefined : `main:${data?.symbol ?? ""}`}
                   />
                 );
-                // Replay and full screen show only the main chart: the other charts would read the live feed.
-                return mainLayout === "1" || replaying || focus || !scan || !data ? main : (
+                // In replay every chart reads the replay clock, on its own timeframe; panes on another
+                // market go back to the scanned one (they'd show its future).
+                return mainLayout === "1" || focus || !scan || !data ? main : (
                   <MainGrid layout={mainLayout} main={main} symbol={data.symbol} scan={scan} timeframes={timeframes}
                     version={version} lookback={lookback} rail={rail} layers={layers} palette={palette} quarters={quarters}
-                    showQuarters={showQuarters} showNews={showNews} allDetectors={allDetectors} sessions={sessions}
-                    levelGroups={levelGroupsOn} news={allNews} live={live} drawings={drawings} source={data.source} />
+                    showQuarters={showQuarters && !replaying} showNews={showNews && !replaying} allDetectors={allDetectors}
+                    sessions={replaying ? null : sessions} levelGroups={levelGroupsOn} news={allNews} live={live} drawings={drawings}
+                    source={data.source} replay={replaying ? { at: replay.at, started: replay.started, onError: replay.setError } : null} />
                 );
               })()}
               </div>

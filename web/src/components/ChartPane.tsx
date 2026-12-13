@@ -8,6 +8,7 @@ import type { LiveFeed } from "../liveData";
 import { useMarketCandles, useMarketLive } from "../marketData";
 import { useMarkets } from "../marketsList";
 import { buildEvents, buildZones, quarterRowsFor, useCandles, type LayerOptions } from "../chartData";
+import { useReplayView } from "../replayData";
 import { LayersIcon, PopOutIcon } from "../icons";
 import type { NewsMark } from "../newsPrimitive";
 import type { RailItem } from "../rail";
@@ -72,6 +73,14 @@ interface Props {
   mainSymbol?: string;
   onSymbol?: (symbol: string | null) => void;
   tickSeconds?: number; // live price interval for the pane's own symbol
+  replay?: PaneReplay | null; // bar replay: this pane's timeframe at the replay clock instead of the live candles
+}
+
+/** Bar replay's clock for a pane: where it stands, which start it belongs to, and where errors go. */
+export interface PaneReplay {
+  at: number | null;
+  started: number;
+  onError?: (msg: string) => void;
 }
 
 /** One chart of the full-screen layout, with its own timeframe and, optionally, its own symbol. */
@@ -82,7 +91,7 @@ export function ChartPane(props: Props) {
 /** A pane on the scanned symbol: its candles with the scan's levels. */
 function ScanPane({ tf, onTf, timeframes, scan, version, lookback, rail, layers: global, palette, quarters, showQuarters, showNews,
   allDetectors, sessions, levelGroups, own = NO_OWN, onOwn, label, sync, rangeLink, onPopOut, news, live, drawings, nav, cell, focused, onFocus,
-  mainSymbol = "", onSymbol }: Props) {
+  mainSymbol = "", onSymbol, replay = null }: Props) {
   const layers = useMemo<LayerOptions>(() => ({
     detectors: own.detectors ? allDetectors.filter((d) => own.detectors!.includes(d.name)) : global.detectors,
     showHigherTf: own.htf ?? global.showHigherTf,
@@ -93,7 +102,10 @@ function ScanPane({ tf, onTf, timeframes, scan, version, lookback, rail, layers:
   const newsOn = own.news ?? showNews;
   const groupsOn = useMemo(() => (own.levels ? knownGroups(own.levels) : levelGroups), [own.levels, levelGroups]);
   const levels = useMemo(() => levelView(sessions, groupsOn), [sessions, groupsOn]);
-  const [chart, loadOlder] = useCandles(tf, version, own.lookback ?? lookback);
+  const [liveChart, liveOlder] = useCandles(tf, replay ? 0 : version, own.lookback ?? lookback);
+  const replayed = useReplayView(replay ? replay.at : null, tf, own.lookback ?? lookback, replay?.onError);
+  const chart = replay ? replayed.chart : liveChart;
+  const loadOlder = replay ? replayed.loadOlder : liveOlder;
   const zones = useMemo(() => (chart ? buildZones(scan, chart, tf, rail, layers) : []), [scan, chart, tf, rail, layers]);
   const events = useMemo(() => buildEvents(scan, tf, layers.detectors), [scan, tf, layers.detectors]);
   const rows = useMemo(() => (quartersOn ? quarterRowsFor(tf) : []), [quartersOn, tf]);
@@ -124,9 +136,9 @@ function ScanPane({ tf, onTf, timeframes, scan, version, lookback, rail, layers:
         events={events}
         highlight={null}
         palette={palette}
-        resetKey={`${mainSymbol}|${tf}`}
+        resetKey={`${mainSymbol}|${tf}${replay ? `|replay${replay.started}` : ""}`}
         timeframe={tf}
-        viewKey={`pane:${label}:${mainSymbol}`}
+        viewKey={replay ? undefined : `pane:${label}:${mainSymbol}`}
         loading={!chart}
         onNeedOlder={loadOlder}
         quarters={quarters}

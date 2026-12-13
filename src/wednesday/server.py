@@ -27,7 +27,7 @@ from .alerts import ALERTS_KEY, AlertSettings, TelegramError, telegram_client
 from .bias import TradeBias
 from .journal.market import freeze
 from .markets import MarketError, Markets, clean_market, clean_symbol
-from .replay import ReplayCache, view as replay_view
+from .replay import ReplayCache, has_native, native_range, native_view, view as replay_view
 from .workspaces import WorkspaceError, Workspaces
 from .prefs import PrefsError, get_prefs, import_settings, put_prefs
 from .news import CalendarSettings
@@ -494,6 +494,11 @@ def create_app(target: Engine | Runtime, source: str = "", ui_dir: str | Path | 
         """The earliest and latest minute a replay can start at (unix, feed clock)."""
         engine = current()
         _, _, m1 = engine.snapshot()
+        if has_native(engine.state.native):
+            span = native_range(m1, engine.state.native, engine.buffer.store, engine.buffer.key)
+            if span is None:
+                raise HTTPException(503, "no data yet")
+            return span
         store = runtime.store if runtime else target.store
         first = last = None
         if store and engine.feed.persist:
@@ -516,7 +521,17 @@ def create_app(target: Engine | Runtime, source: str = "", ui_dir: str | Path | 
         engine = current()
         key = (id(engine), current_source(), at, timeframe.name, limit)
         try:
-            out = replay_cache.get(key, lambda: replay_view(replay_bars(at), cfg, at, timeframe, limit))
+            if has_native(engine.state.native):
+                def make():
+                    try:
+                        m1 = replay_bars(at)
+                    except HTTPException:
+                        m1 = None
+                    return native_view(m1, engine.state.native, engine.buffer.store, engine.buffer.key, cfg, at,
+                                       timeframe, limit)
+                out = replay_cache.get(key, make)
+            else:
+                out = replay_cache.get(key, lambda: replay_view(replay_bars(at), cfg, at, timeframe, limit))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return {**out, "candles": _candle_rows(out["candles"])}
