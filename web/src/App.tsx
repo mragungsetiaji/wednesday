@@ -39,9 +39,9 @@ import { SnapshotMenu, type SnapshotSource } from "./components/SnapshotMenu";
 import { usePref } from "./prefs";
 import { newsMarks } from "./newsPrimitive";
 import { buildRail } from "./rail";
-import { levelGroups, levelView, DEFAULT_LEVELS, NO_LEVELS, type LevelGroup } from "./refLevels";
+import { levelGroups, levelView, DEFAULT_LEVELS, type LevelGroup } from "./refLevels";
 import { useDrawings } from "./drawingsData";
-import { useReplay, useReplayQuarters, useReplayView } from "./replayData";
+import { useReplay, useReplayQuarters, useReplaySessions, useReplayView } from "./replayData";
 import { ReplayBar } from "./components/ReplayBar";
 import { TabTitle } from "./components/TabTitle";
 import { useLiveFeed } from "./liveData";
@@ -180,6 +180,7 @@ export default function App() {
   const [liveChart, loadOlder] = useCandles(tf, version, lookback, setFetchError);
   const chart = replaying ? mainReplay.chart : liveChart;
   const replayQuarters = useReplayQuarters(replaying ? replay.at : null);
+  const replaySessions = useReplaySessions(replaying ? replay.at : null);
   const replayPick = useMemo(() => (picking
     ? { at: replay.pickAt, onMove: replay.setPickAt, onStart: replay.start }
     : null), [picking, replay.pickAt, replay.setPickAt, replay.start]);
@@ -212,9 +213,10 @@ export default function App() {
       alive = false;
     };
   }, [version]);
-  // Sessions and news come from the live buffer: they'd show the future in replay. Quarters are
-  // built at the replay clock instead.
-  const levels = useMemo(() => (replaying ? NO_LEVELS : levelView(sessions, levelGroupsOn)), [sessions, levelGroupsOn, replaying]);
+  // In replay, sessions and quarters are built at the replay clock. News stays off: its lines come
+  // from the calendar, with today's outcomes.
+  const shownSessions = replaying ? replaySessions : sessions;
+  const levels = useMemo(() => levelView(shownSessions, levelGroupsOn), [shownSessions, levelGroupsOn]);
   const shownQuarters = replaying ? replayQuarters : quarters;
 
   const quarterRows = useMemo(() => (showQuarters ? quarterRowsFor(tf) : []), [showQuarters, tf]);
@@ -494,7 +496,7 @@ export default function App() {
                   <MainGrid layout={mainLayout} main={main} symbol={data.symbol} scan={scan} timeframes={timeframes}
                     version={version} lookback={lookback} rail={rail} layers={layers} palette={palette} quarters={shownQuarters}
                     showQuarters={showQuarters} showNews={showNews && !replaying} allDetectors={allDetectors}
-                    sessions={replaying ? null : sessions} levelGroups={levelGroupsOn} news={allNews} live={live} drawings={drawings}
+                    sessions={shownSessions} levelGroups={levelGroupsOn} news={allNews} live={live} drawings={drawings}
                     source={data.source} replay={replaying ? { at: replay.at, started: replay.started, onError: replay.setError } : null} />
                 );
               })()}

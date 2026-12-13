@@ -574,29 +574,76 @@ pub async fn native_view(m1: &[Bar], native: &wednesday_scan::Native, stream: Op
 /// Days of bars the quarterly blocks get at a replay clock: the whole week the clock is in.
 pub const QUARTER_DAYS: i64 = 8;
 
-/// The bars the quarterly blocks are built from at the replay clock `at`: the last
-/// [`QUARTER_DAYS`] of M1 closed by then, with the source's 5M (closed by then) filling in before
-/// the stored M1 starts. Nothing after `at`.
-pub async fn quarter_bars(m1: &[Bar], native: &wednesday_scan::Native, stream: Option<Stream<'_>>, at: i64)
-    -> Result<Vec<Bar>, Refusal> {
-    let from = at - QUARTER_DAYS * 86400;
-    let bars = match replay_bars(m1, stream, 4 * 1440, at).await {
-        Ok(b) => b,
-        Err(r) if r.status == 503 => Vec::new(),
-        Err(r) => return Err(r),
-    };
-    let closed: Vec<Bar> = bars.into_iter().filter(|b| unix(b.time) >= from && unix(b.time) + 60 <= at).collect();
-    let start = closed.first().map_or(at, |b| unix(b.time));
-    if start <= from + 3600 {
-        return Ok(closed);
+/// A window of one stored series, kept while the replay clock moves inside it.
+struct Window {
+    source: String,
+    symbol: String,
+    tf: &'static str,
+    lo: i64,
+    hi: i64,
+    bars: Arc<Vec<Bar>>,
+}
+
+fn windows() -> &'static Mutex<VecDeque<Window>> {
+    static W: OnceLock<Mutex<VecDeque<Window>>> = OnceLock::new();
+    W.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+/// Stored bars of `tf` covering [from, at]: a window read once and kept while the clock moves on
+/// inside it (it reaches a few days past `at`, so the callers cut it at the clock).
+async fn stored_window(s: Stream<'_>, tf: &'static str, from: i64, at: i64) -> Result<Arc<Vec<Bar>>, String> {
+    {
+        let w = windows().lock().unwrap();
+        if let Some(hit) = w.iter().find(|w| w.source == s.source && w.symbol == s.symbol && w.tf == tf && w.lo <= from
+            && at <= w.hi) {
+            return Ok(hit.bars.clone());
+        }
     }
-    let Some(m5) = crate::ingest::native_tf("5M") else { return Ok(closed) };
-    let count = (QUARTER_DAYS * 1440 / 5) as usize;
-    let fill = native_upto(native.get(m5.scan), stream, m5, at, count).await.map_err(|e| {
-        log::error!("replay quarters: {e}");
+    let (lo, hi) = (from - 86400, at + 3 * 86400);
+    let sql = "SELECT time, open, high, low, close, volume FROM bars \
+               WHERE source = ? AND symbol = ? AND tf = ? AND time >= ? AND time <= ? ORDER BY time";
+    let args = vec![Arg::Str(Some(s.source.into())), Arg::Str(Some(s.symbol.into())), Arg::Str(Some(tf.into())),
+                    Arg::Int(Some(lo)), Arg::Int(Some(hi))];
+    let bars: Arc<Vec<Bar>> = Arc::new(s.store.rows("bars", sql, args).await?.iter().filter_map(bar_of).collect());
+    let mut w = windows().lock().unwrap();
+    w.retain(|x| !(x.source == s.source && x.symbol == s.symbol && x.tf == tf));
+    w.push_back(Window { source: s.source.into(), symbol: s.symbol.into(), tf, lo, hi, bars: bars.clone() });
+    while w.len() > 4 {
+        w.pop_front();
+    }
+    Ok(bars)
+}
+
+/// The minutes of the last `days` before the replay clock `at`, closed by then: stored M1 and the
+/// live buffer (whose bar wins where both have one), with the source's stored 5M filling in before
+/// the M1 starts. What the quarterly blocks and the session levels are built from in replay.
+pub async fn history_upto(m1: &[Bar], stream: Option<Stream<'_>>, at: i64, days: i64) -> Result<Vec<Bar>, Refusal> {
+    let from = at - days * 86400;
+    let keep = |b: &Bar, len: i64| unix(b.time) >= from && unix(b.time) + len <= at;
+    let fail = |e: String| {
+        log::error!("replay history: {e}");
         internal()
-    })?;
-    Ok(fill.into_iter().filter(|b| unix(b.time) >= from && unix(b.time) < start).chain(closed).collect())
+    };
+    let mut bars: Vec<Bar> = match stream {
+        Some(s) => stored_window(s, "1m", from, at).await.map_err(fail)?.iter().filter(|b| keep(b, 60)).copied().collect(),
+        None => Vec::new(),
+    };
+    bars.extend(m1.iter().filter(|b| keep(b, 60)));
+    bars.sort_by_key(|b| b.time); // stable: of equal times, the live buffer's comes last
+    let mut out: Vec<Bar> = Vec::with_capacity(bars.len());
+    for b in bars {
+        match out.last_mut() {
+            Some(prev) if prev.time == b.time => *prev = b,
+            _ => out.push(b),
+        }
+    }
+    let first = out.first().map_or(at, |b| unix(b.time));
+    if let (Some(s), true) = (stream, first > from + 3600) {
+        let m5 = stored_window(s, "5m", from, at).await.map_err(fail)?;
+        let fill: Vec<Bar> = m5.iter().filter(|b| keep(b, 300) && unix(b.time) < first).copied().collect();
+        out.splice(0..0, fill);
+    }
+    Ok(out)
 }
 
 /// [`replay`] on explicit bars and store, without the cache.

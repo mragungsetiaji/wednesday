@@ -154,20 +154,51 @@ def native_range(m1: pd.DataFrame | None, native: dict, store, key) -> dict | No
 QUARTER_DAYS = 8  # days of bars the quarterly blocks get at a replay clock: the whole week it is in
 
 
-def quarter_bars(m1: pd.DataFrame | None, native: dict, store, key, at: int) -> pd.DataFrame:
-    """The bars the quarterly blocks are built from at the replay clock ``at``: the last
-    :data:`QUARTER_DAYS` of M1 closed by then, with the source's 5M (closed by then) filling in
-    before the stored M1 starts. Nothing after ``at``."""
-    start = pd.Timestamp(at - QUARTER_DAYS * 86400, unit="s")
-    closed = cut(m1, at) if m1 is not None and len(m1) else _empty()
-    closed = closed[closed.index >= start]
-    first = closed.index[0] if len(closed) else pd.Timestamp(at, unit="s")
-    m5 = native_tf("5M")
-    if first <= start + pd.Timedelta(hours=1) or m5 is None:
-        return closed
-    fill = native_upto(native.get(m5.scan), store, key, m5, at, QUARTER_DAYS * 1440 // 5)
-    fill = fill[(fill.index >= start) & (fill.index < first)]
-    return pd.concat([fill, closed]) if len(fill) and len(closed) else (fill if len(fill) else closed)
+_windows: OrderedDict = OrderedDict()  # (source, symbol, tf) -> (lo, hi, bars): stored series kept while replaying
+_windows_lock = Lock()
+
+
+def stored_window(store, key, tf: str, start: int, at: int) -> pd.DataFrame:
+    """Stored bars of ``tf`` covering [start, at]: a window read once and kept while the clock moves
+    on inside it (it reaches a few days past ``at``, so the callers cut it at the clock)."""
+    k = (*key, tf)
+    with _windows_lock:
+        hit = _windows.get(k)
+        if hit and hit[0] <= start and at <= hit[1]:
+            return hit[2]
+    lo, hi = start - 86400, at + 3 * 86400
+    bars = store.load_bar_range(*key, lo, hi, tf=tf)
+    with _windows_lock:
+        _windows[k] = (lo, hi, bars)
+        while len(_windows) > 4:
+            _windows.popitem(last=False)
+    return bars
+
+
+def history_upto(m1: pd.DataFrame | None, store, key, at: int, days: int) -> pd.DataFrame:
+    """The minutes of the last ``days`` before the replay clock ``at``, closed by then: stored M1
+    and the live buffer (whose bar wins where both have one), with the source's stored 5M filling
+    in before the M1 starts. What the quarterly blocks and the session levels are built from in
+    replay."""
+    start = pd.Timestamp(at - days * 86400, unit="s")
+    clock = pd.Timestamp(at, unit="s")
+
+    def keep(bars: pd.DataFrame | None, minutes: int) -> pd.DataFrame:
+        if bars is None or bars.empty:
+            return _empty()
+        return bars[(bars.index >= start) & (bars.index + pd.Timedelta(minutes=minutes) <= clock)]
+
+    stored = keep(stored_window(store, key, "1m", int(start.timestamp()), at), 1) if store is not None and key else _empty()
+    parts = [p for p in (stored, keep(m1, 1)) if len(p)]
+    out = pd.concat(parts) if parts else _empty()
+    out = out[~out.index.duplicated(keep="last")].sort_index()
+    first = out.index[0] if len(out) else clock
+    if store is not None and key and first > start + pd.Timedelta(hours=1):
+        m5 = keep(stored_window(store, key, "5m", int(start.timestamp()), at), 5)
+        fill = m5[m5.index < first]
+        if len(fill):
+            out = pd.concat([fill, out]) if len(out) else fill
+    return out
 
 
 def _empty() -> pd.DataFrame:

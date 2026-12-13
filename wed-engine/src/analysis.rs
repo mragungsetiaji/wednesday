@@ -741,7 +741,8 @@ pub async fn quarters(rt: &Arc<Runtime>, q: &HashMap<String, String>) -> Answer 
     }
     if let Some(at) = at {
         let at = i64::try_from(at - at.rem_euclid(60)).map_err(|_| Refusal::new(422, "That time is out of range"))?;
-        let bars = crate::charts::quarter_bars(&st.m1, &st.native, crate::charts::stream_of(rt, &engine), at).await?;
+        let stream = crate::charts::stream_of(rt, &engine);
+        let bars = crate::charts::history_upto(&st.m1, stream, at, crate::charts::QUARTER_DAYS).await?;
         let clock = clock_of(&engine)?;
         let name = engine.clock.clone();
         return blocking(move || quarters_payload(&bars, &name, &clock)).await;
@@ -764,12 +765,28 @@ pub async fn quarters(rt: &Arc<Runtime>, q: &HashMap<String, String>) -> Answer 
 /// `GET /api/sessions`: killzones and reference levels (previous day / week / month, Asia range,
 /// opens) for the chart: the live buffer, reaching back into the stored bars far enough to cover
 /// the previous month.
-pub async fn sessions(rt: &Arc<Runtime>, _q: &HashMap<String, String>) -> Answer {
+///
+/// With `at` (unix, feed clock), the killzones and levels at that replay clock: built only from the
+/// bars closed by then ([`crate::charts::history_upto`]), so a level is swept only if it was by then.
+pub async fn sessions(rt: &Arc<Runtime>, q: &HashMap<String, String>) -> Answer {
+    let mut errors = Vec::new();
+    let at = crate::charts::opt_int(q, "at", &mut errors);
+    if !errors.is_empty() {
+        return Err(crate::charts::invalid(errors));
+    }
     let engine = rt.engine();
     let st = engine.state();
     let (Some(first), Some(last)) = (st.m1.first(), st.m1.last()) else { return Err(no_data()) };
     if st.version == 0 {
         return Err(no_data());
+    }
+    if let Some(at) = at {
+        let at = i64::try_from(at - at.rem_euclid(60)).map_err(|_| Refusal::new(422, "That time is out of range"))?;
+        let stream = crate::charts::stream_of(rt, &engine);
+        let bars = crate::charts::history_upto(&st.m1, stream, at, LEVELS_DAYS).await?;
+        let clock = clock_of(&engine)?;
+        let name = engine.clock.clone();
+        return blocking(move || reference_levels(&bars, &name, &clock, MAX_DAYS)).await;
     }
     let key: Key = (engine.source.clone(), engine.symbol.clone(), engine.clock.clone());
     let me = Arc::downgrade(&engine);
