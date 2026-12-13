@@ -426,8 +426,10 @@ decide candle by candle as you would have live.
 - The quarters pane (QT) follows the replay clock: its blocks are built from the
   minutes that had closed by then, so the block still running shows its change so
   far, never where it ended. It reaches back as far as the stored M1 or 5M.
-- Killzones, session levels and news lines come from the live data, so they're off
-  during replay. Charts on another
+- Killzones and session levels (Asia high / low, previous day, week and month, the
+  opens) follow the replay clock too, from the minutes closed by then: a level shows
+  as swept only once it was. They reach back as far as the stored M1 or 5M.
+- News lines are off during replay: they come from the calendar with today's outcomes. Charts on another
   market go back to the scanned one. Full screen and pop-out wait until you exit.
 - The status reads **Replay** instead of Live. **Exit replay** returns to the live chart.
 

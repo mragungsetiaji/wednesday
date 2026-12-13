@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { fetchOlderCandles, fetchQuarters, fetchReplay, fetchReplayRange, type Candle, type QuartersResponse, type ReplayResponse } from "./api";
+import { fetchOlderCandles, fetchQuarters, fetchReplay, fetchReplayRange, fetchSessions, type Candle, type QuartersResponse, type ReplayResponse, type SessionsResponse } from "./api";
 
 /** Replay speeds, in minutes of market time per second. */
 export const SPEEDS = [1, 10, 60, 240] as const;
@@ -189,11 +189,12 @@ export function useReplayView(at: number | null, tf: string, limit: number, onEr
 }
 
 /**
- * The quarterly blocks at the replay clock `at` (null: not replaying), built by the server from the
- * bars closed by then. One request at a time: while one is out, the newest clock waits its turn.
+ * What `fetch` answers at the replay clock `at` (null: not replaying), built by the server from the
+ * bars closed by then: the quarterly blocks, the killzones and reference levels. One request at a
+ * time: while one is out, the newest clock waits its turn.
  */
-export function useReplayQuarters(at: number | null): QuartersResponse | null {
-  const [data, setData] = useState<QuartersResponse | null>(null);
+function useAtClock<T>(at: number | null, fetch: (at: number) => Promise<T>): T | null {
+  const [data, setData] = useState<T | null>(null);
   const inFlight = useRef(false);
   const wanted = useRef<number | null>(null);
 
@@ -201,18 +202,18 @@ export function useReplayQuarters(at: number | null): QuartersResponse | null {
     if (inFlight.current || wanted.current === null) return;
     inFlight.current = true;
     const want = wanted.current;
-    fetchQuarters(want)
+    fetch(want)
       .then((res) => {
         if (wanted.current !== null) setData(res);
       })
       .catch(() => {
-        /* the pane stays as it was; the replay bar shows errors from the candles */
+        /* it stays as it was; the replay bar shows errors from the candles */
       })
       .finally(() => {
         inFlight.current = false;
         if (wanted.current !== null && wanted.current !== want) load();
       });
-  }, []);
+  }, [fetch]);
 
   useEffect(() => {
     wanted.current = at;
@@ -225,3 +226,9 @@ export function useReplayQuarters(at: number | null): QuartersResponse | null {
 
   return data;
 }
+
+/** The quarterly blocks at the replay clock (null: not replaying). */
+export const useReplayQuarters = (at: number | null): QuartersResponse | null => useAtClock(at, fetchQuarters);
+
+/** The killzones and reference levels (Asia high / low, previous day, week and month) at the replay clock. */
+export const useReplaySessions = (at: number | null): SessionsResponse | null => useAtClock(at, fetchSessions);

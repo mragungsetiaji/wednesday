@@ -27,7 +27,7 @@ from .alerts import ALERTS_KEY, AlertSettings, TelegramError, telegram_client
 from .bias import TradeBias
 from .journal.market import freeze
 from .markets import MarketError, Markets, clean_market, clean_symbol
-from .replay import ReplayCache, has_native, native_range, native_view, quarter_bars, view as replay_view
+from .replay import ReplayCache, has_native, native_range, native_view, history_upto, QUARTER_DAYS, view as replay_view
 from .workspaces import WorkspaceError, Workspaces
 from .prefs import PrefsError, get_prefs, import_settings, put_prefs
 from .news import CalendarSettings
@@ -546,12 +546,8 @@ def create_app(target: Engine | Runtime, source: str = "", ui_dir: str | Path | 
             raise HTTPException(503, "no data yet")
         if at is not None:
             at = at - at % 60
-            try:
-                bars = replay_bars(at)
-            except HTTPException:
-                bars = None
-            return quarters_payload(quarter_bars(bars, engine.state.native, engine.buffer.store, engine.buffer.key, at),
-                                    current_clock())
+            bars = history_upto(m1, engine.buffer.store, engine.buffer.key, at, QUARTER_DAYS)
+            return quarters_payload(bars, current_clock())
         key = (id(engine), version, current_clock())
         if quarters_cache.get("key") != key:
             quarters_cache.update(key=key, value=quarters_payload(m1, current_clock()))
@@ -562,12 +558,17 @@ def create_app(target: Engine | Runtime, source: str = "", ui_dir: str | Path | 
     levels_cache: dict = {}
 
     @app.get("/api/sessions")
-    def get_sessions() -> dict:
-        """Killzones and reference levels (previous day / week / month, Asia range, opens) for the chart."""
+    def get_sessions(at: int | None = Query(None)) -> dict:
+        """Killzones and reference levels (previous day / week / month, Asia range, opens) for the chart;
+        with ``at`` (unix, feed clock), at that replay clock, from the bars closed by then only."""
         engine = current()
         version, _, m1 = engine.snapshot()
         if m1 is None or m1.empty:
             raise HTTPException(503, "no data yet")
+        if at is not None:
+            at = at - at % 60
+            return reference_levels(history_upto(m1, engine.buffer.store, engine.buffer.key, at, LEVELS_DAYS),
+                                    current_clock())
         clock, key = current_clock(), (current_source(), engine.symbol, current_clock())
         if levels_cache.get("key") == (key, version):
             return levels_cache["value"]

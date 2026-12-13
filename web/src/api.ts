@@ -354,7 +354,8 @@ export interface SessionsResponse {
   lines: RefLevel[];
 }
 
-export const fetchSessions = () => getJson<SessionsResponse>("/api/sessions");
+/** Killzones and reference levels; with `at` (unix, feed clock), at that replay clock, from the bars closed by then only. */
+export const fetchSessions = (at?: number) => getJson<SessionsResponse>(at === undefined ? "/api/sessions" : `/api/sessions?at=${at}`);
 
 export type DistPeriod = "day" | "week" | "session" | "q90";
 export type DistMeasure = "change" | "range_pct" | "range_atr";

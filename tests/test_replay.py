@@ -99,3 +99,22 @@ def test_quarters_at_the_replay_clock_show_nothing_after_it(tmp_path):
     current = [b for b in blocks if b["end_unix"] == at]  # the blocks still running end at the clock
     assert current and all(b["close"] == known["close"].iloc[-1] for b in current)
     assert client.get("/api/quarters?at=soon").status_code == 422
+
+
+def test_session_levels_at_the_replay_clock_show_nothing_after_it(tmp_path):
+    feed = SyntheticFeed(seed=11, history=CFG.required_m1_bars() * 2, end=pd.Timestamp("2026-03-06 12:00"))
+    engine = Engine(feed, CFG, "XAUUSD")
+    engine.step()
+    client = TestClient(create_app(engine, source="synthetic", ui_dir=tmp_path))
+    m1 = feed._bars
+    at = int((m1.index[-1] - pd.Timedelta(hours=30, minutes=17)).timestamp())
+    body = client.get(f"/api/sessions?at={at}").json()
+    assert body["lines"] and any(ln["kind"] == "asia_high" for ln in body["lines"])
+    assert all(ln["start_unix"] < at and (ln["swept_unix"] or 0) < at for ln in body["lines"])
+    # Killzones are the session schedule: drawn ahead for the day the clock is in, as live, never a later day.
+    assert all(k["start_unix"] < at + 86400 for k in body["killzones"])
+    # The same as the live levels built on the minutes closed by then.
+    from wednesday.sessions import reference_levels
+    buffer = cut(engine.snapshot()[2], at)
+    assert body == reference_levels(buffer[buffer.index >= pd.Timestamp(at - 70 * 86400, unit="s")], "UTC")
+    assert client.get("/api/sessions?at=soon").status_code == 422
