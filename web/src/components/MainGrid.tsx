@@ -13,7 +13,7 @@ import type { RailItem } from "../rail";
 import type { LevelGroup } from "../refLevels";
 import type { ChartPalette } from "../theme";
 import { DEFAULT_TFS, Splitter } from "./ChartFocus";
-import { ChartPane, type PaneLayers } from "./ChartPane";
+import { ChartPane, type PaneLayers, type PaneReplay } from "./ChartPane";
 
 interface Props {
   layout: LayoutId;
@@ -36,6 +36,7 @@ interface Props {
   live: LiveFeed | null;
   drawings: Drawings;
   source: string;
+  replay?: PaneReplay | null; // bar replay: every pane shows its timeframe at the replay clock
 }
 
 /**
@@ -44,7 +45,7 @@ interface Props {
  * other charts have their own timeframe, market and layers, kept with full screen's (chart 2 is
  * chart 2 in both).
  */
-export function MainGrid({ layout, main, symbol, scan, timeframes, version, lookback, rail, layers, palette, quarters, showQuarters, showNews, allDetectors, sessions, levelGroups, news, live, drawings, source }: Props) {
+export function MainGrid({ layout, main, symbol, scan, timeframes, version, lookback, rail, layers, palette, quarters, showQuarters, showNews, allDetectors, sessions, levelGroups, news, live, drawings, source, replay = null }: Props) {
   const spec = layoutOf(layout);
   const cells = paneCells(spec);
   const [tfs, setTfs] = usePref<string[]>("wed.focusTfs", DEFAULT_TFS);
@@ -94,7 +95,8 @@ export function MainGrid({ layout, main, symbol, scan, timeframes, version, look
               const { [i]: _old, ...rest } = paneLayers;
               setPaneLayers(Object.keys(o).length ? { ...rest, [i]: o } : rest);
             }}
-            cell={c} sync={{ bus, id: i }} onPopOut={() => openChartWindow(desktop, paneTf(i))} news={news} live={live} drawings={drawings}
+            cell={c} sync={{ bus, id: i }} onPopOut={replay ? undefined : () => openChartWindow(desktop, paneTf(i))} news={news} live={live}
+            drawings={drawings} replay={replay}
             symbol={paneSymbol(i)} mainSymbol={symbol} onSymbol={live ? (v) => setPaneSymbol(i, v) : undefined} source={source} />
         );
       })}

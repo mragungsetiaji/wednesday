@@ -1531,15 +1531,10 @@ p {
   font-weight: 600;
   min-width: 15ch;
 }
-.replay-jump,
 .replay-controls {
   display: flex;
   align-items: center;
   gap: var(--s1);
-}
-.replay-jump input {
-  width: auto;
-  height: 30px;
 }
 .replay-speed select {
   width: auto;
@@ -5214,4 +5209,75 @@ p.account-head span {
 }
 .tf-item-bias.bearish {
   color: var(--bear, #e66767);
+}
+/* Bar replay's start line on the chart: the part right of it is what the replay hides. */
+.replay-pick {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  overflow: hidden;
+}
+.replay-pick-hidden {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+.replay-pick-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 13px;
+  margin-left: -6px;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+.replay-pick-line::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 6px;
+  width: 1px;
+  background: var(--accent);
+}
+.replay-pick-line:focus-visible {
+  outline: none;
+}
+.replay-pick-line:focus-visible::before,
+.replay-pick-line:hover::before {
+  width: 2px;
+  left: 5.5px;
+}
+.replay-pick-grip {
+  position: absolute;
+  top: 50%;
+  left: 1px;
+  width: 11px;
+  height: 28px;
+  margin-top: -14px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+.replay-pick-tag {
+  position: absolute;
+  top: 8px;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 4px 4px 4px 9px;
+  transform: translateX(-50%);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.replay-pick-tag .button {
+  height: 26px;
+  padding-inline: 10px;
 }

@@ -348,7 +348,51 @@ pub fn latest_candles(m1: &[Bar], result: Option<&wednesday_scan::ScanResult>, t
 pub async fn replay_range(rt: &Arc<Runtime>, _q: &HashMap<String, String>) -> Answer {
     let engine = rt.engine();
     let st = engine.state();
+    if has_native(&st.native) {
+        return native_range_of(&st.m1, &st.native, stream_of(rt, &engine)).await;
+    }
     replay_range_of(&st.m1, stream_of(rt, &engine), engine.max_bars).await
+}
+
+/// Whether the source builds its own timeframes (TradingView): then replay reads them, as the
+/// live chart does, instead of resampling M1.
+fn has_native(native: &wednesday_scan::Native) -> bool {
+    native.values().any(|v| !v.is_empty())
+}
+
+/// [`replay_range`] for a source with its own timeframes: from a day after the oldest stored
+/// candle of any intraday series (the charts reach that far back) to the latest minute.
+pub async fn native_range_of(m1: &[Bar], native: &wednesday_scan::Native, stream: Option<Stream<'_>>) -> Answer {
+    let mut first: Option<i64> = None;
+    let mut last: Option<i64> = None;
+    let mut widen = |a: i64, b: i64| {
+        first = Some(first.map_or(a, |f| f.min(a)));
+        last = Some(last.map_or(b, |l| l.max(b)));
+    };
+    if let Some(s) = stream {
+        let sql = "SELECT MIN(time) AS first, MAX(time) AS last FROM bars WHERE source = ? AND symbol = ? AND tf <> '1d'";
+        let args = vec![Arg::Str(Some(s.source.into())), Arg::Str(Some(s.symbol.into()))];
+        let rows = s.store.rows("bars", sql, args).await.map_err(|e| {
+            log::error!("replay range: {e}");
+            internal()
+        })?;
+        if let Some(r) = rows.first() {
+            if let (Some(a), Some(b)) = (r.get("first").and_then(Value::as_i64), r.get("last").and_then(Value::as_i64)) {
+                widen(a, b);
+            }
+        }
+    }
+    for (name, bars) in native.iter() {
+        if let (Some(a), Some(b), true) = (bars.first(), bars.last(), name != "1D") {
+            widen(unix(a.time), unix(b.time));
+        }
+    }
+    if let (Some(a), Some(b)) = (m1.first(), m1.last()) {
+        widen(unix(a.time), unix(b.time));
+    }
+    let (Some(first), Some(last)) = (first, last) else { return Err(Refusal::new(503, "no data yet")) };
+    let first = (first + 86400).min(last);
+    Ok(json!({"first": first - first.rem_euclid(60), "last": last + 60}))
 }
 
 /// [`replay_range`] on explicit bars: the stored stream's bounds widened by the live buffer's.
@@ -418,6 +462,112 @@ pub fn view(m1: &[Bar], cfg: &ScanConfig, at: i64, tf: Timeframe, limit: usize) 
         "levels": levels,
         "swings": swings,
         "scan": result.to_json(None), // today's bias isn't applied to the past
+    }))
+}
+
+/// The source's own candles of `n` closed by `at` (open + its length <= at), the latest `count`:
+/// those in memory, then the stored ones.
+async fn native_upto(mem: Option<&Vec<Bar>>, stream: Option<Stream<'_>>, n: crate::ingest::NativeTf, at: i64,
+                     count: usize) -> Result<Vec<Bar>, String> {
+    let edge = at - n.minutes * 60 + 1; // opens before this: closed by `at`
+    let kept: Vec<Bar> = mem.map(|v| v.iter().filter(|c| unix(c.time) < edge).copied().collect()).unwrap_or_default();
+    let mut out = tail(&kept, count).to_vec();
+    let rest = count - out.len();
+    if let (Some(s), true) = (stream, rest > 0) {
+        let e = out.first().map_or(edge, |c| unix(c.time));
+        let older = super::load_series(s.store, s.source, s.symbol, n.tf, rest, Some(e)).await?;
+        out.splice(0..0, older);
+    }
+    Ok(out)
+}
+
+/// The bars the forming `minutes` candle opening at `anchor` is built from, up to `at`: closed M1,
+/// with the finest of the source's own timeframes filling in where the stored M1 doesn't reach
+/// back that far.
+async fn fine_bars(m1: &[Bar], native: &wednesday_scan::Native, stream: Option<Stream<'_>>, minutes: i64, anchor: i64,
+                   at: i64) -> Result<Vec<Bar>, String> {
+    let after: Vec<Bar> = m1.iter().filter(|b| unix(b.time) >= anchor).copied().collect();
+    if m1.first().is_some_and(|b| unix(b.time) <= anchor) {
+        return Ok(after);
+    }
+    let until = after.first().map_or(at, |b| unix(b.time));
+    for n in crate::ingest::NATIVE.iter().rev().filter(|n| n.minutes < minutes) {
+        let count = (minutes / n.minutes) as usize + 1;
+        let got = native_upto(native.get(n.scan), stream, *n, at, count).await?;
+        let fill: Vec<Bar> = got.into_iter().filter(|b| unix(b.time) >= anchor && unix(b.time) < until).collect();
+        if !fill.is_empty() {
+            return Ok(fill.into_iter().chain(after).collect());
+        }
+    }
+    Ok(after)
+}
+
+/// The replay view for a source with its own timeframes: the chart's candles are that source's,
+/// closed by `at`, then the forming one built from what closed since, on their grid (as the live
+/// chart does), and the scan runs on them as the live scan does. Nothing after `at`.
+pub async fn native_view(m1: &[Bar], native: &wednesday_scan::Native, stream: Option<Stream<'_>>, cfg: &ScanConfig,
+                         at: i64, tf: Timeframe, limit: usize) -> Answer {
+    let fail = |e: String| {
+        log::error!("replay: {e}");
+        internal()
+    };
+    // M1 for the forming candle and for any scanned timeframe the source doesn't build.
+    let resampled = cfg.timeframes.iter().filter(|t| crate::ingest::native_tf(t.name).is_none()).map(|t| t.minutes).max();
+    let span_min = resampled.map_or(0, |m| m * (cfg.lookback as i64 + 1)).max(tf.minutes);
+    let bars = match replay_bars(m1, stream, span_min as usize, at).await {
+        Ok(b) => b,
+        Err(r) if r.status == 503 => Vec::new(),
+        Err(r) => return Err(r),
+    };
+    let closed: Vec<Bar> = bars.into_iter().filter(|b| unix(b.time) + 60 <= at).collect();
+
+    let mut scan_native = wednesday_scan::Native::new();
+    for t in &cfg.timeframes {
+        if let Some(n) = crate::ingest::native_tf(t.name) {
+            let got = native_upto(native.get(n.scan), stream, n, at, cfg.lookback).await.map_err(fail)?;
+            if !got.is_empty() {
+                scan_native.insert(t.name.to_string(), got);
+            }
+        }
+    }
+
+    let candles = match crate::ingest::native_tf(tf.name) {
+        Some(n) => {
+            let mut done = native_upto(native.get(n.scan), stream, n, at, limit).await.map_err(fail)?;
+            if let Some(last) = done.last() {
+                let anchor = unix(last.time) + n.minutes * 60;
+                let fine = fine_bars(&closed, native, stream, n.minutes, anchor, at).await.map_err(fail)?;
+                done.extend(crate::ingest::forming(&done, &fine, n.minutes));
+            }
+            tail(&done, limit).to_vec()
+        }
+        None => tail(&resample_all(&closed, tf), limit).to_vec(),
+    };
+
+    // The scan's clock and price: the last closed minute, else the finest candle the source built.
+    let finest = || {
+        cfg.timeframes.iter().filter(|t| scan_native.contains_key(t.name)).min_by_key(|t| t.minutes)
+            .and_then(|t| scan_native.get(t.name)).cloned().unwrap_or_default()
+    };
+    let scan_bars: Vec<Bar> = if closed.is_empty() { finest() } else { tail(&closed, cfg.required_m1_bars()).to_vec() };
+    let Some(last) = scan_bars.last().copied() else {
+        return Err(Refusal::new(422, "No stored bars before that time: pick a later start"));
+    };
+    let cfg = cfg.clone();
+    let result = tokio::task::spawn_blocking(move || wednesday_scan::scan_native(&scan_bars, &scan_native, &cfg, None))
+        .await
+        .map_err(|_| internal())?
+        .map_err(|e| Refusal::new(422, e))?;
+    let (levels, swings) = levels_and_swings(&result, tf);
+    Ok(json!({
+        "at": at,
+        "bar_time": unix(last.time),
+        "timeframe": tf.name,
+        "price": result.price,
+        "candles": candle_rows(&candles),
+        "levels": levels,
+        "swings": swings,
+        "scan": result.to_json(None),
     }))
 }
 
@@ -493,7 +643,12 @@ pub async fn replay(rt: &Arc<Runtime>, q: &HashMap<String, String>) -> Answer {
         }
     }
     let st = engine.state();
-    let value = replay_view(&st.m1, stream_of(rt, &engine), &rt.opts.cfg, at, tf, limit).await?;
+    let value = if has_native(&st.native) {
+        let at = i64::try_from(at - at.rem_euclid(60)).map_err(|_| Refusal::new(422, "That time is out of range"))?;
+        native_view(&st.m1, &st.native, stream_of(rt, &engine), &rt.opts.cfg, at, tf, limit).await?
+    } else {
+        replay_view(&st.m1, stream_of(rt, &engine), &rt.opts.cfg, at, tf, limit).await?
+    };
     let mut cache = replay_cache().lock().unwrap();
     cache.items.retain(|(k, _)| k.engine.strong_count() > 0 && !k.matches(&key));
     cache.items.push_back((key, value.clone()));
@@ -680,6 +835,61 @@ pub fn feed_time(ny: &str, clock: &Clock) -> Answer {
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    /// Closed candles of `minutes` from `m1`, on a grid shifted by `offset` minutes (TradingView's
+    /// 4H open at sessions, not midnight); the last one dropped as still forming.
+    fn native_of(m1: &[Bar], minutes: i64, offset: i64) -> Vec<Bar> {
+        let step = minutes * 60;
+        let mut out: Vec<Bar> = Vec::new();
+        for b in m1 {
+            let start = (unix(b.time) - offset * 60).div_euclid(step) * step + offset * 60;
+            match out.last_mut() {
+                Some(c) if unix(c.time) == start => {
+                    c.high = c.high.max(b.high);
+                    c.low = c.low.min(b.low);
+                    c.close = b.close;
+                }
+                _ => out.push(Bar { time: DateTime::from_timestamp(start, 0).unwrap().naive_utc(), ..*b }),
+            }
+        }
+        out.pop();
+        out
+    }
+
+    #[tokio::test]
+    async fn native_replay_follows_the_sources_own_candles() {
+        let start = 1_772_000_000 - 1_772_000_000 % 86400;
+        let m1: Vec<Bar> = (0..20 * 1440)
+            .map(|i| {
+                let p = 2000.0 + (i as f64 / 37.0).sin() * 20.0 + (i as f64 / 5.0).cos() * 3.0;
+                Bar { time: DateTime::from_timestamp(start + i * 60, 0).unwrap().naive_utc(), open: p, high: p + 1.0,
+                      low: p - 1.0, close: p + 0.5, volume: 1.0 }
+            })
+            .collect();
+        let mut native = wednesday_scan::Native::new();
+        native.insert("4H".into(), native_of(&m1, 240, 60));
+        native.insert("1H".into(), native_of(&m1, 60, 0));
+        native.insert("5M".into(), native_of(&m1, 5, 0));
+        let mut cfg = ScanConfig::default();
+        cfg.lookback = 60;
+        let at = unix(m1.last().unwrap().time) - 30 * 3600 - 17 * 60;
+        let h4 = native["4H"].iter().filter(|c| unix(c.time) + 4 * 3600 <= at).last().unwrap().time;
+        let opens = unix(h4) + 4 * 3600;
+        // The M1 doesn't reach the forming candle's open: 5M fills in.
+        let short: Vec<Bar> = m1.iter().filter(|b| unix(b.time) >= opens + 20 * 60).copied().collect();
+        let tf = timeframe("4H").unwrap();
+        let v = native_view(&short, &native, None, &cfg, at, tf, 50).await.unwrap();
+        let times: Vec<i64> = v["candles"].as_array().unwrap().iter().map(|c| c["time"].as_i64().unwrap()).collect();
+        assert_eq!(times.len(), 50);
+        assert!(times.iter().all(|t| *t <= at && (t - 3600).rem_euclid(4 * 3600) == 0), "the source's grid");
+        assert_eq!(times[48], unix(h4));
+        assert_eq!(times[49], opens);
+        let so_far: Vec<&Bar> = m1.iter().filter(|b| unix(b.time) >= opens && unix(b.time) + 60 <= at).collect();
+        let last = &v["candles"][49];
+        assert_eq!(last["high"].as_f64().unwrap(), so_far.iter().map(|b| b.high).fold(f64::MIN, f64::max));
+        assert_eq!(last["close"].as_f64().unwrap(), so_far.last().unwrap().close);
+        assert!(!v["scan"]["timeframes"].as_array().unwrap().is_empty());
+    }
 
     #[test]
     fn ints_parse_as_pydantic_does() {

@@ -347,7 +347,8 @@ chart page with the same layouts as full screen. The main chart always takes the
 left or top: it is the scanned market on the toolbar's timeframe, with the drawing tools, the
 levels pane and the toolbar acting on it. The other charts have their own timeframe dropdown, market
 and layers, shared with full screen (chart 2 is chart 2 in both), and their lines can be dragged.
-**One chart** goes back to a single chart. Bar replay and a phone show only the main chart.
+**One chart** goes back to a single chart. A phone shows only the main chart; in bar replay
+every chart follows the replay clock.
 
 The button at the bottom right of the chart (or **F**) opens the charts full
 screen, TradingView style, without a page header: the bar at the top holds the drawing
@@ -405,22 +406,32 @@ With the right side of the chart in view, every order block looks obvious.
 the chart back at a past minute and plays the stored history forward, so you
 decide candle by candle as you would have live.
 
-- The clock starts a day back. Pick another time in the bar (on the feed's
-  clock) and press **Go**.
+- **Pick the start on the chart.** A vertical line appears on the chart with
+  everything right of it shaded. Drag it left or right (or click a candle, or
+  focus it and use ← and →), then press **Start here** on the line or in the
+  replay bar. Scroll the chart back first to start further in the past.
+  **Move start** brings the line back during a replay.
 - **‹** and **›** step one candle of the chart's timeframe, **+1m** one minute,
-  and **Play** runs at 1, 10 or 60 minutes a second. Keys: Space plays or pauses,
+  and **Play** runs at 1 or 10 minutes, or 1 or 4 hours, a second. Keys: Space plays or pauses,
   ← and → step a candle, and Shift steps a minute.
-- Only bars that had closed by the clock are used. The scan runs on them exactly
+- **Every chart on the page moves with the clock.** With a layout of two or more
+  charts (the layout button), each chart replays its own timeframe, for example
+  4H beside 5M, and switching a timeframe keeps the same clock and the same
+  last candle.
+- The candles are the same ones the live chart shows: TradingView's own candles of
+  each timeframe that had closed by the clock, then the candle still forming at the
+  clock, built from its minutes so far on the same grid. The scan runs on them
   as it ran live, so the ladder, setups and structure are what you'd have seen
-  then; the candle still forming at the clock is built from its minutes so far.
-  Today's bias isn't applied to the past.
+  then. Today's bias isn't applied to the past.
 - The quarters pane, killzones, session levels and news lines
-  come from the live data, so they're off during replay. Full screen and
-  pop-out wait until you exit.
+  come from the live data, so they're off during replay. Charts on another
+  market go back to the scanned one. Full screen and pop-out wait until you exit.
 - The status reads **Replay** instead of Live. **Exit replay** returns to the live chart.
 
-How far back it can go depends on the stored M1 history: as far back as the
-screener has been running ([Storage](data-sources.md#storage)).
+How far back it can go depends on the stored history of each timeframe
+([Storage](data-sources.md#storage)): 4H and 1H reach much further back than 5M
+and M1. Where the stored M1 doesn't reach, the forming candle is built from the
+finest timeframe stored.
 
 ## Charts in their own windows
 
