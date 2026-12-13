@@ -41,7 +41,7 @@ import { newsMarks } from "./newsPrimitive";
 import { buildRail } from "./rail";
 import { levelGroups, levelView, DEFAULT_LEVELS, NO_LEVELS, type LevelGroup } from "./refLevels";
 import { useDrawings } from "./drawingsData";
-import { useReplay, useReplayView } from "./replayData";
+import { useReplay, useReplayQuarters, useReplayView } from "./replayData";
 import { ReplayBar } from "./components/ReplayBar";
 import { TabTitle } from "./components/TabTitle";
 import { useLiveFeed } from "./liveData";
@@ -179,6 +179,7 @@ export default function App() {
 
   const [liveChart, loadOlder] = useCandles(tf, version, lookback, setFetchError);
   const chart = replaying ? mainReplay.chart : liveChart;
+  const replayQuarters = useReplayQuarters(replaying ? replay.at : null);
   const replayPick = useMemo(() => (picking
     ? { at: replay.pickAt, onMove: replay.setPickAt, onStart: replay.start }
     : null), [picking, replay.pickAt, replay.setPickAt, replay.start]);
@@ -211,10 +212,12 @@ export default function App() {
       alive = false;
     };
   }, [version]);
-  // Sessions, quarters and news come from the live buffer: they'd show the future in replay.
+  // Sessions and news come from the live buffer: they'd show the future in replay. Quarters are
+  // built at the replay clock instead.
   const levels = useMemo(() => (replaying ? NO_LEVELS : levelView(sessions, levelGroupsOn)), [sessions, levelGroupsOn, replaying]);
+  const shownQuarters = replaying ? replayQuarters : quarters;
 
-  const quarterRows = useMemo(() => (showQuarters && !replaying ? quarterRowsFor(tf) : []), [showQuarters, tf, replaying]);
+  const quarterRows = useMemo(() => (showQuarters ? quarterRowsFor(tf) : []), [showQuarters, tf]);
 
   const rail = useMemo(() => (scan ? buildRail(scan, detectors) : []), [scan, detectors]);
 
@@ -471,7 +474,7 @@ export default function App() {
                     loading={!chart}
                     onNeedOlder={replaying ? mainReplay.loadOlder : loadOlder}
                     replayPick={replayPick}
-                    quarters={quarters}
+                    quarters={shownQuarters}
                     quarterRows={quarterRows}
                     swings={showSwings ? chart?.swings : undefined}
                     news={replaying ? undefined : news}
@@ -489,8 +492,8 @@ export default function App() {
                 // market go back to the scanned one (they'd show its future).
                 return mainLayout === "1" || focus || !scan || !data ? main : (
                   <MainGrid layout={mainLayout} main={main} symbol={data.symbol} scan={scan} timeframes={timeframes}
-                    version={version} lookback={lookback} rail={rail} layers={layers} palette={palette} quarters={quarters}
-                    showQuarters={showQuarters && !replaying} showNews={showNews && !replaying} allDetectors={allDetectors}
+                    version={version} lookback={lookback} rail={rail} layers={layers} palette={palette} quarters={shownQuarters}
+                    showQuarters={showQuarters} showNews={showNews && !replaying} allDetectors={allDetectors}
                     sessions={replaying ? null : sessions} levelGroups={levelGroupsOn} news={allNews} live={live} drawings={drawings}
                     source={data.source} replay={replaying ? { at: replay.at, started: replay.started, onError: replay.setError } : null} />
                 );
@@ -512,7 +515,7 @@ export default function App() {
                       </>
                     ),
                   },
-                  ...(quarters ? [{ id: "quarters", label: "Quarters", content: <QuartersPanel quarters={quarters} /> }] : []),
+                  ...(shownQuarters ? [{ id: "quarters", label: "Quarters", content: <QuartersPanel quarters={shownQuarters} /> }] : []),
                   { id: "distribution", label: "Distribution", content: <DistributionPanel version={version} /> },
                 ]} />
               )}

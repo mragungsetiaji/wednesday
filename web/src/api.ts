@@ -322,7 +322,8 @@ export interface QuartersResponse {
   stats: Record<QuarterRow, QuarterStat[]>;
 }
 
-export const fetchQuarters = () => getJson<QuartersResponse>("/api/quarters");
+/** The quarterly blocks; with `at` (unix, feed clock), at that replay clock, from the bars closed by then only. */
+export const fetchQuarters = (at?: number) => getJson<QuartersResponse>(at === undefined ? "/api/quarters" : `/api/quarters?at=${at}`);
 
 export type RefLevelKind =
   | "asia_high" | "asia_low" | "pdh" | "pdl" | "pwh" | "pwl" | "pmh" | "pml"

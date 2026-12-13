@@ -64,7 +64,7 @@ fn not_int(name: &str, raw: &str) -> Value {
 }
 
 /// An optional int parameter (`Query(None)`): None when absent.
-fn opt_int(q: &HashMap<String, String>, name: &str, errors: &mut Vec<Value>) -> Option<i128> {
+pub(crate) fn opt_int(q: &HashMap<String, String>, name: &str, errors: &mut Vec<Value>) -> Option<i128> {
     let raw = q.get(name)?;
     let v = py_int(raw);
     if v.is_none() {
@@ -96,7 +96,7 @@ fn limit(q: &HashMap<String, String>, default: i128, errors: &mut Vec<Value>) ->
     0
 }
 
-fn invalid(errors: Vec<Value>) -> Refusal {
+pub(crate) fn invalid(errors: Vec<Value>) -> Refusal {
     Refusal::new(422, Value::Array(errors))
 }
 
@@ -174,7 +174,7 @@ pub struct Stream<'a> {
     pub symbol: &'a str,
 }
 
-fn stream_of<'a>(rt: &'a Runtime, engine: &'a Engine) -> Option<Stream<'a>> {
+pub(crate) fn stream_of<'a>(rt: &'a Runtime, engine: &'a Engine) -> Option<Stream<'a>> {
     match (&rt.store, engine.persist) {
         (Some(store), true) => Some(Stream { store, source: &engine.source, symbol: &engine.symbol }),
         _ => None,
@@ -569,6 +569,34 @@ pub async fn native_view(m1: &[Bar], native: &wednesday_scan::Native, stream: Op
         "swings": swings,
         "scan": result.to_json(None),
     }))
+}
+
+/// Days of bars the quarterly blocks get at a replay clock: the whole week the clock is in.
+pub const QUARTER_DAYS: i64 = 8;
+
+/// The bars the quarterly blocks are built from at the replay clock `at`: the last
+/// [`QUARTER_DAYS`] of M1 closed by then, with the source's 5M (closed by then) filling in before
+/// the stored M1 starts. Nothing after `at`.
+pub async fn quarter_bars(m1: &[Bar], native: &wednesday_scan::Native, stream: Option<Stream<'_>>, at: i64)
+    -> Result<Vec<Bar>, Refusal> {
+    let from = at - QUARTER_DAYS * 86400;
+    let bars = match replay_bars(m1, stream, 4 * 1440, at).await {
+        Ok(b) => b,
+        Err(r) if r.status == 503 => Vec::new(),
+        Err(r) => return Err(r),
+    };
+    let closed: Vec<Bar> = bars.into_iter().filter(|b| unix(b.time) >= from && unix(b.time) + 60 <= at).collect();
+    let start = closed.first().map_or(at, |b| unix(b.time));
+    if start <= from + 3600 {
+        return Ok(closed);
+    }
+    let Some(m5) = crate::ingest::native_tf("5M") else { return Ok(closed) };
+    let count = (QUARTER_DAYS * 1440 / 5) as usize;
+    let fill = native_upto(native.get(m5.scan), stream, m5, at, count).await.map_err(|e| {
+        log::error!("replay quarters: {e}");
+        internal()
+    })?;
+    Ok(fill.into_iter().filter(|b| unix(b.time) >= from && unix(b.time) < start).chain(closed).collect())
 }
 
 /// [`replay`] on explicit bars and store, without the cache.

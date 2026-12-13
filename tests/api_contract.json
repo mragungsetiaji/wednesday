@@ -50,6 +50,11 @@
     "symbol"
    ]
   },
+  "GET /api/quarters": {
+   "query": [
+    "at?"
+   ]
+  },
   "GET /api/replay": {
    "query": [
     "at",

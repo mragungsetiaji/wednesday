@@ -151,6 +151,25 @@ def native_range(m1: pd.DataFrame | None, native: dict, store, key) -> dict | No
     return {"first": first - first % 60, "last": last + 60}
 
 
+QUARTER_DAYS = 8  # days of bars the quarterly blocks get at a replay clock: the whole week it is in
+
+
+def quarter_bars(m1: pd.DataFrame | None, native: dict, store, key, at: int) -> pd.DataFrame:
+    """The bars the quarterly blocks are built from at the replay clock ``at``: the last
+    :data:`QUARTER_DAYS` of M1 closed by then, with the source's 5M (closed by then) filling in
+    before the stored M1 starts. Nothing after ``at``."""
+    start = pd.Timestamp(at - QUARTER_DAYS * 86400, unit="s")
+    closed = cut(m1, at) if m1 is not None and len(m1) else _empty()
+    closed = closed[closed.index >= start]
+    first = closed.index[0] if len(closed) else pd.Timestamp(at, unit="s")
+    m5 = native_tf("5M")
+    if first <= start + pd.Timedelta(hours=1) or m5 is None:
+        return closed
+    fill = native_upto(native.get(m5.scan), store, key, m5, at, QUARTER_DAYS * 1440 // 5)
+    fill = fill[(fill.index >= start) & (fill.index < first)]
+    return pd.concat([fill, closed]) if len(fill) and len(closed) else (fill if len(fill) else closed)
+
+
 def _empty() -> pd.DataFrame:
     return pd.DataFrame(columns=["open", "high", "low", "close", "volume"], index=pd.DatetimeIndex([]), dtype=float)
 

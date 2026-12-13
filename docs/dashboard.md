@@ -423,8 +423,11 @@ decide candle by candle as you would have live.
   clock, built from its minutes so far on the same grid. The scan runs on them
   as it ran live, so the ladder, setups and structure are what you'd have seen
   then. Today's bias isn't applied to the past.
-- The quarters pane, killzones, session levels and news lines
-  come from the live data, so they're off during replay. Charts on another
+- The quarters pane (QT) follows the replay clock: its blocks are built from the
+  minutes that had closed by then, so the block still running shows its change so
+  far, never where it ended. It reaches back as far as the stored M1 or 5M.
+- Killzones, session levels and news lines come from the live data, so they're off
+  during replay. Charts on another
   market go back to the scanned one. Full screen and pop-out wait until you exit.
 - The status reads **Replay** instead of Live. **Exit replay** returns to the live chart.
 

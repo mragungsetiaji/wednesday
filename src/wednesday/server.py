@@ -27,7 +27,7 @@ from .alerts import ALERTS_KEY, AlertSettings, TelegramError, telegram_client
 from .bias import TradeBias
 from .journal.market import freeze
 from .markets import MarketError, Markets, clean_market, clean_symbol
-from .replay import ReplayCache, has_native, native_range, native_view, view as replay_view
+from .replay import ReplayCache, has_native, native_range, native_view, quarter_bars, view as replay_view
 from .workspaces import WorkspaceError, Workspaces
 from .prefs import PrefsError, get_prefs, import_settings, put_prefs
 from .news import CalendarSettings
@@ -537,12 +537,21 @@ def create_app(target: Engine | Runtime, source: str = "", ui_dir: str | Path | 
         return {**out, "candles": _candle_rows(out["candles"])}
 
     @app.get("/api/quarters")
-    def get_quarters() -> dict:
-        """Quarterly theory blocks (week, session, 90 minutes) over the loaded M1 history."""
+    def get_quarters(at: int | None = Query(None)) -> dict:
+        """Quarterly theory blocks (week, session, 90 minutes) over the loaded M1 history; with
+        ``at`` (unix, feed clock), at that replay clock, from the bars closed by then only."""
         engine = current()
         version, _, m1 = engine.snapshot()
         if m1 is None:
             raise HTTPException(503, "no data yet")
+        if at is not None:
+            at = at - at % 60
+            try:
+                bars = replay_bars(at)
+            except HTTPException:
+                bars = None
+            return quarters_payload(quarter_bars(bars, engine.state.native, engine.buffer.store, engine.buffer.key, at),
+                                    current_clock())
         key = (id(engine), version, current_clock())
         if quarters_cache.get("key") != key:
             quarters_cache.update(key=key, value=quarters_payload(m1, current_clock()))

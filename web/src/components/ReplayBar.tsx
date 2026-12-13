@@ -88,7 +88,7 @@ export function ReplayBar({ replay, tf, clockName }: { replay: Replay; tf: strin
           title="Show the start line again, to start the replay somewhere else">Move start</button>
       </div>
       {error ? <span className="text-error replay-note">{error}</span>
-        : <span className="muted replay-note">Quarters, sessions and news lines are off in replay.</span>}
+        : <span className="muted replay-note">Sessions and news lines are off in replay.</span>}
       <button type="button" className="button quiet replay-exit" onClick={replay.stop}>Exit replay</button>
     </div>
   );
