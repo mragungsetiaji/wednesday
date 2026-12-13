@@ -726,11 +726,25 @@ async fn stored_range(store: &Store, source: &str, symbol: &str, start: i64, end
 // ---- the routes ----
 
 /// `GET /api/quarters`: quarterly theory blocks (week, session, 90 minutes) over the engine's M1 bars.
-pub async fn quarters(rt: &Arc<Runtime>, _q: &HashMap<String, String>) -> Answer {
+/// With `at` (unix, feed clock), the blocks at that replay clock: built only from the bars closed by
+/// then ([`crate::charts::quarter_bars`]), so a block's change never shows what came after.
+pub async fn quarters(rt: &Arc<Runtime>, q: &HashMap<String, String>) -> Answer {
+    let mut errors = Vec::new();
+    let at = crate::charts::opt_int(q, "at", &mut errors);
+    if !errors.is_empty() {
+        return Err(crate::charts::invalid(errors));
+    }
     let engine = rt.engine();
     let st = engine.state();
     if st.version == 0 {
         return Err(no_data());
+    }
+    if let Some(at) = at {
+        let at = i64::try_from(at - at.rem_euclid(60)).map_err(|_| Refusal::new(422, "That time is out of range"))?;
+        let bars = crate::charts::quarter_bars(&st.m1, &st.native, crate::charts::stream_of(rt, &engine), at).await?;
+        let clock = clock_of(&engine)?;
+        let name = engine.clock.clone();
+        return blocking(move || quarters_payload(&bars, &name, &clock)).await;
     }
     let cache = caches(rt);
     let me = Arc::downgrade(&engine);

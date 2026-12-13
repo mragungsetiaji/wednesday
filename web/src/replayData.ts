@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { fetchOlderCandles, fetchReplay, fetchReplayRange, type Candle, type ReplayResponse } from "./api";
+import { fetchOlderCandles, fetchQuarters, fetchReplay, fetchReplayRange, type Candle, type QuartersResponse, type ReplayResponse } from "./api";
 
 /** Replay speeds, in minutes of market time per second. */
 export const SPEEDS = [1, 10, 60, 240] as const;
@@ -186,4 +186,42 @@ export function useReplayView(at: number | null, tf: string, limit: number, onEr
   }, [chart, older, tf]);
 
   return { data, chart, loadOlder };
+}
+
+/**
+ * The quarterly blocks at the replay clock `at` (null: not replaying), built by the server from the
+ * bars closed by then. One request at a time: while one is out, the newest clock waits its turn.
+ */
+export function useReplayQuarters(at: number | null): QuartersResponse | null {
+  const [data, setData] = useState<QuartersResponse | null>(null);
+  const inFlight = useRef(false);
+  const wanted = useRef<number | null>(null);
+
+  const load = useCallback(() => {
+    if (inFlight.current || wanted.current === null) return;
+    inFlight.current = true;
+    const want = wanted.current;
+    fetchQuarters(want)
+      .then((res) => {
+        if (wanted.current !== null) setData(res);
+      })
+      .catch(() => {
+        /* the pane stays as it was; the replay bar shows errors from the candles */
+      })
+      .finally(() => {
+        inFlight.current = false;
+        if (wanted.current !== null && wanted.current !== want) load();
+      });
+  }, []);
+
+  useEffect(() => {
+    wanted.current = at;
+    if (at === null) {
+      setData(null);
+      return;
+    }
+    load();
+  }, [at, load]);
+
+  return data;
 }

@@ -83,3 +83,19 @@ def test_native_replay_follows_the_sources_own_candles():
     so_far = m1[(m1.index >= c.index[-1]) & (m1.index + pd.Timedelta(minutes=1) <= clock)]
     assert c.iloc[-1]["high"] == so_far["high"].max() and c.iloc[-1]["close"] == so_far["close"].iloc[-1]
     assert v["scan"]["timeframes"] and all(lv["time"] <= clock.isoformat() for lv in v["levels"])
+
+
+def test_quarters_at_the_replay_clock_show_nothing_after_it(tmp_path):
+    feed = SyntheticFeed(seed=11, history=CFG.required_m1_bars() * 2, end=pd.Timestamp("2026-03-06 12:00"))
+    engine = Engine(feed, CFG, "XAUUSD")
+    engine.step()
+    client = TestClient(create_app(engine, source="synthetic", ui_dir=tmp_path))
+    m1 = feed._bars
+    at = int((m1.index[-1] - pd.Timedelta(hours=30, minutes=17)).timestamp())
+    body = client.get(f"/api/quarters?at={at}").json()
+    blocks = [b for rows in body["rows"].values() for b in rows]
+    assert blocks and all(b["start_unix"] < at and b["end_unix"] <= at for b in blocks)
+    known = cut(m1, at)
+    current = [b for b in blocks if b["end_unix"] == at]  # the blocks still running end at the clock
+    assert current and all(b["close"] == known["close"].iloc[-1] for b in current)
+    assert client.get("/api/quarters?at=soon").status_code == 422
