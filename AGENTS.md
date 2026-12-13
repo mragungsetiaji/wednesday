@@ -3,7 +3,7 @@
 Wednesday is a Smart Money Concepts screener for XAUUSD (gold): a Rust server with the
 scan engine (`wed-server/`, axum), a Python reference implementation of it (`src/wednesday/`,
 FastAPI, SQLAlchemy) and a React + Vite + TypeScript dashboard in `web/`. A single
-discretionary trader runs it, usually as the Windows desktop app, and acts on
+discretionary trader runs it as the Rust server on a VM, through its dashboard, and acts on
 its levels by hand. It suggests; it never places trades.
 
 ## Commands
@@ -17,9 +17,7 @@ make dev         # Rust server on synthetic data + Vite hot reload on http://loc
 make serve       # the Rust server and the built dashboard on http://127.0.0.1:8000
 make serve-py    # the Python server from source (wednesday --serve), the reference
 make scan ARGS="--source synthetic"   # one scan in the console (Python)
-make tauri       # the Tauri desktop app (src-tauri), the Rust server in its process
-make test-tauri  # the Rust tests (cargo test in src-tauri and wed-server)
-make release v0.3.2   # tag main and push: CI builds and publishes the Windows installer
+make test-tauri  # the Rust tests (cargo test --workspace: wed-server, wed-engine, wed-scan, ...)
 ```
 
 Python is managed by uv (3.11 locally, `>=3.10` supported); use `uv run`, not a bare
@@ -42,14 +40,6 @@ the dashboard, its screenshot reference if the layout changed.
 
 `src/xau_screener/` holds only stale `__pycache__` from the project's old name; the
 package is `src/wednesday/`.
-
-The desktop app is a Tauri v2 shell (`src-tauri/`, #92). It runs the Rust server in its
-own process (no Python in the installer) and exposes the commands `web/src/desktop.ts`
-calls. Its commands must be listed in `src-tauri/build.rs` and granted in
-`src-tauri/capabilities/default.json`, since the page comes from `http://127.0.0.1:<port>`.
-The installer bundles the dashboard build, the TradingView helper and node as resources
-(`tauri.release.conf.json`); `Wednesday.exe --forget-secrets` is the installer's fresh start.
-Run `make test-tauri` after changes there.
 
 The server is Rust (`wed-server/`, #96): the scan engine (`wed-engine/src/`, the
 TradingView feed), the alerts, every dashboard route and the dashboard build (`ui.rs`).
@@ -106,7 +96,7 @@ detectors, setups, sessions, quarters) exists twice, `src/wednesday/` and
   SQLite-only SQL. The Rust server (`wed-store/src/lib.rs`) makes the same tables from
   `wed-store/schema.json`: after changing a table, run
   `UPDATE_RUST_SCHEMA=1 uv run pytest tests/test_rust_schema.py` and `make test-tauri`.
-- **Optional extras stay optional.** `postgres` and `desktop` are extras; import them
+- **Optional extras stay optional.** `postgres` is an extra; import them
   inside the function that needs them so the core runs without them, and report a missing one as an install hint.
 - **Paid features live in the sibling `../wednesday-ee` plugin** (private repo),
   loaded through the `wednesday.plugins` entry point (`docs/plugins.md`). The core
